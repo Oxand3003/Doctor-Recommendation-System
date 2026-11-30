@@ -245,8 +245,56 @@ Si un PR rompe una prueba o la app no arranca, el PR queda en rojo y ese commit 
 3. En Render, *Settings* > *Auto-Deploy*: cambiarlo a **Off** (si no, Render despliega cada push sin esperar
    a las pruebas y además habría despliegues dobles).
 
-Para construir y probar la imagen en local: `docker build -t medicerca .` y luego
-`docker run -p 8080:8080 --env-file .env medicerca`.
+Para levantar la imagen en local, ver la sección siguiente.
+
+---
+
+## Ejecutar con Docker (app + MySQL)
+
+Requisito: Docker Desktop (o Docker Engine con el plugin Compose).
+
+| Archivo | Para qué sirve |
+|---|---|
+| `Dockerfile` | Imagen en dos etapas: compila el `.jar` con Maven y JDK 17, y lo ejecuta con un JRE 17 y un usuario sin privilegios. Es la misma imagen que usan Render y GitHub Actions. |
+| `docker-compose.yml` | Levanta la app y MySQL 8.4 con volúmenes persistentes, healthchecks y la app esperando a que la base esté lista. |
+| `docker-compose.hub.yml` | Lo mismo, pero baja la imagen de la app desde Docker Hub: sirve en una PC que no tiene el código. |
+| `.env.example` | Plantilla de contraseñas y puertos. Se copia como `.env`, que no se sube al repositorio. |
+
+```bash
+cp .env.example .env               # Windows (cmd): copy .env.example .env  -> cambiar las contraseñas
+docker build -t medicerca:1.0 .    # construir la imagen
+docker compose up -d               # levantar app + MySQL (reconstruye la imagen con caché si cambió el código)
+docker compose ps                  # los dos deben quedar "healthy" (el primer arranque tarda más: crea las tablas)
+```
+
+Abrir `http://localhost:8080`. Cuentas de ejemplo: paciente `carlos.mendoza@correo.com` / `Paciente123!`
+y médico `rosa.medina@medicerca.local` / `Medico123!`. El administrador inicial (`ADMIN_EMAIL` /
+`ADMIN_PASSWORD`) pide un código que llega por correo, así que además necesita `RESEND_API_KEY`.
+
+| Comando | Qué hace |
+|---|---|
+| `docker compose logs -f app` | Ver el log de la aplicación en vivo |
+| `docker compose exec db mysql -u medicerca -p medicerca` | Entrar a MySQL dentro del contenedor (`SHOW TABLES;`) |
+| `docker compose stop` / `docker compose start` | Detener y volver a arrancar sin perder datos |
+| `docker compose down` | Eliminar los contenedores (los datos quedan en los volúmenes) |
+| `docker compose down -v` | Eliminar también los volúmenes: base de datos y fotos desde cero |
+
+API sin iniciar sesión: `http://localhost:8080/swagger-ui/index.html`, `http://localhost:8080/v3/api-docs` y,
+por ejemplo, `http://localhost:8080/doctor/1/slots?date=AAAA-MM-DD` (horarios libres de un médico, en JSON).
+
+### Publicar en Docker Hub y ejecutar en otra PC
+
+```bash
+docker login
+docker tag medicerca:1.0 TU_USUARIO/medicerca:1.0
+docker push TU_USUARIO/medicerca:1.0
+```
+
+En la otra PC basta con `docker-compose.hub.yml` y un `.env` (copiado de `.env.example`, con `DOCKERHUB_USER=TU_USUARIO`):
+
+```bash
+docker compose -f docker-compose.hub.yml up -d    # descarga la imagen desde Docker Hub y levanta app + MySQL
+```
 
 ---
 

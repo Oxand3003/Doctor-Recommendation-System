@@ -5,3 +5,7 @@ uploads/
 .mvn/wrapper/maven-wrapper.jar
 *.md
 config/mail.local.properties
+# Contraseñas locales de Docker Compose: nunca entran al contexto de construcción
+.env
+# Configuración de correo antigua dentro de .mvn/; no se necesita para compilar
+.mvn/wrapper/config/
