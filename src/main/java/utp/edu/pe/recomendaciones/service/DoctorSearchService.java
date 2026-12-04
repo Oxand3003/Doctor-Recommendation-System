@@ -14,9 +14,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import utp.edu.pe.recomendaciones.dto.ClinicOption;
-import utp.edu.pe.recomendaciones.dto.DoctorProfileView;
 import utp.edu.pe.recomendaciones.dto.DoctorSearchResult;
 import utp.edu.pe.recomendaciones.dto.SlotView;
+import utp.edu.pe.recomendaciones.dto.TarjetaMedicoView;
 import utp.edu.pe.recomendaciones.model.Medico;
 import utp.edu.pe.recomendaciones.model.enums.EstadoUsuario;
 import utp.edu.pe.recomendaciones.repository.MedicoRepository;
@@ -51,14 +51,18 @@ public class DoctorSearchService {
         if (!districtFilter.isEmpty() && !distritosPermitidos.contains(districtFilter)) {
             throw new IllegalArgumentException("El distrito seleccionado no está permitido.");
         }
-        return medicos.findByUsuarioEstadoOrderByRatingPromedioDesc(EstadoUsuario.ACTIVO).stream()
+        List<Long> encontrados = medicos.findByUsuarioEstadoOrderByRatingPromedioDesc(EstadoUsuario.ACTIVO).stream()
                 .filter(m -> specialtyFilter.isEmpty() || normalize(m.getEspecialidad().getNombre()).contains(specialtyFilter))
                 .filter(m -> districtFilter.isEmpty() || (m.getEstablecimiento() != null
                         && m.getEstablecimiento().getDistrito() != null
                         && normalize(m.getEstablecimiento().getDistrito().getNombre()).contains(districtFilter)))
                 .filter(m -> clinicFilter.isEmpty() || (m.getEstablecimiento() != null
                         && normalize(m.getEstablecimiento().getNombre()).contains(clinicFilter)))
-                .map(m -> result(m, date, time))
+                .map(Medico::getId)
+                .toList();
+        // Todas las tarjetas de una vez (antes se armaba el perfil completo de cada médico: ~11 consultas por médico).
+        return profiles.tarjetas(encontrados, date).stream()
+                .map(t -> result(t, date, time))
                 .filter(r -> r != null)
                 .toList();
     }
@@ -80,8 +84,8 @@ public class DoctorSearchService {
         return distritosPermitidos.stream().sorted(String.CASE_INSENSITIVE_ORDER).toList();
     }
 
-    private DoctorSearchResult result(Medico medico, LocalDate date, LocalTime time) {
-        List<String> times = date == null ? List.of() : profiles.getSlots(medico.getId(), date, null).stream()
+    private DoctorSearchResult result(TarjetaMedicoView tarjeta, LocalDate date, LocalTime time) {
+        List<String> times = date == null ? List.of() : tarjeta.turnos().stream()
                 .filter(SlotView::disponible)
                 .map(SlotView::hora)
                 // "Desde la hora": los turnos reales no siempre caen en la hora exacta (p. ej. 09:40, 10:20).
@@ -89,12 +93,11 @@ public class DoctorSearchService {
                 .toList();
         if (date != null && times.isEmpty()) return null;
 
-        DoctorProfileView profile = profiles.getProfile(medico.getId());
-        String district = profile.consultorio() == null ? null : profile.consultorio().distrito();
-        String clinic = profile.consultorio() == null ? profile.sede() : profile.consultorio().nombre();
-        return new DoctorSearchResult(profile.id(), profile.nombreCompleto(), profile.iniciales(),
-                profile.especialidad(), clinic, district, profile.rating(), profile.totalValoraciones(),
-                profile.precio(), profile.fotoPerfilId() == null ? null : "/doctor/foto/" + profile.fotoPerfilId(), times);
+        String district = tarjeta.consultorio() == null ? null : tarjeta.consultorio().distrito();
+        String clinic = tarjeta.consultorio() == null ? tarjeta.sede() : tarjeta.consultorio().nombre();
+        return new DoctorSearchResult(tarjeta.id(), tarjeta.nombreCompleto(), tarjeta.iniciales(),
+                tarjeta.especialidad(), clinic, district, tarjeta.rating(), tarjeta.totalValoraciones(),
+                tarjeta.precio(), tarjeta.fotoPerfilId() == null ? null : "/doctor/foto/" + tarjeta.fotoPerfilId(), times);
     }
 
     private String normalize(String value) {

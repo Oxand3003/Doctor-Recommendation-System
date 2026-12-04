@@ -31,6 +31,7 @@ import utp.edu.pe.recomendaciones.dto.DoctorProfileView.FormacionView;
 import utp.edu.pe.recomendaciones.dto.DoctorProfileView.ReviewView;
 import utp.edu.pe.recomendaciones.dto.DoctorProfileView.ServicioView;
 import utp.edu.pe.recomendaciones.dto.SlotView;
+import utp.edu.pe.recomendaciones.dto.TarjetaMedicoView;
 import utp.edu.pe.recomendaciones.model.Cita;
 import utp.edu.pe.recomendaciones.model.Establecimiento;
 import utp.edu.pe.recomendaciones.model.HorarioAtencion;
@@ -107,10 +108,8 @@ public class DoctorProfileService {
         List<Valoracion> valoraciones = valoracionRepository.findByMedicoIdOrderByCreadaEnDesc(id);
         List<Valoracion> visibles = valoracionRepository.findByMedicoIdAndVisiblePublicoTrueOrderByCreadaEnDesc(id);
 
-        boolean presencial = horarios.stream().anyMatch(h ->
-                h.getModalidad() == ModalidadAtencion.PRESENCIAL || h.getModalidad() == ModalidadAtencion.AMBAS);
-        boolean tele = horarios.stream().anyMatch(h ->
-                h.getModalidad() == ModalidadAtencion.TELECONSULTA || h.getModalidad() == ModalidadAtencion.AMBAS);
+        boolean presencial = atiende(horarios, ModalidadAtencion.PRESENCIAL);
+        boolean tele = atiende(horarios, ModalidadAtencion.TELECONSULTA);
 
         String modalidadesTexto = presencial && tele ? "Teleconsulta y presencial"
                 : tele ? "Solo teleconsulta" : "Solo presencial";
@@ -121,9 +120,7 @@ public class DoctorProfileService {
                 + (m.getTituloProfesional() != null && !m.getTituloProfesional().isBlank()
                         ? " — " + m.getTituloProfesional() : "");
 
-        String biografia = m.getBiografia() != null && !m.getBiografia().isBlank()
-                ? m.getBiografia()
-                : "Este especialista aún no ha agregado su biografía.";
+        String biografia = biografia(m);
 
         double score = (m.getRatingPromedio() / 5.0) * 0.7
                 + (Math.min(m.getAniosExperiencia(), 20) / 20.0) * 0.3;
@@ -131,7 +128,7 @@ public class DoctorProfileService {
         // Precios: costoConsulta = presencial/base; teleconsulta hereda el base si no tiene precio propio.
         BigDecimal pPresencial = m.getCostoConsulta();
         BigDecimal pTele = m.precioPara(Modalidad.TELECONSULTA);
-        String precioPrincipal = precio(pPresencial != null ? pPresencial : pTele);
+        String precioPrincipal = precioPrincipal(m);
 
         boolean disponibleHoy = generarTurnos(horarios, id, hoy, null).stream().anyMatch(SlotView::disponible);
 
@@ -143,10 +140,10 @@ public class DoctorProfileService {
                 subtitulo,
                 m.getCmp(),
                 m.getRne() == null || m.getRne().isBlank() ? "—" : m.getRne(),
-                m.getEstablecimiento() != null ? m.getEstablecimiento().getNombre() : "Por confirmar",
+                sede(m),
                 biografia,
                 precioPrincipal,
-                m.getTotalValoraciones() == 0 ? "Nuevo" : String.format(Locale.US, "%.1f", m.getRatingPromedio()),
+                rating(m),
                 "★".repeat((int) Math.round(m.getRatingPromedio())),
                 m.getTotalValoraciones(),
                 m.getAniosExperiencia(),
@@ -197,6 +194,32 @@ public class DoctorProfileService {
         return stats.getMin() == stats.getMax() ? stats.getMin() + " min" : stats.getMin() + "–" + stats.getMax() + " min";
     }
 
+    // Textos que comparten el perfil y las tarjetas: así las dos vistas muestran exactamente lo mismo.
+
+    private static boolean atiende(List<HorarioAtencion> horarios, ModalidadAtencion modalidad) {
+        return horarios.stream().anyMatch(h -> h.getModalidad() == modalidad || h.getModalidad() == ModalidadAtencion.AMBAS);
+    }
+
+    private static String sede(Medico m) {
+        return m.getEstablecimiento() != null ? m.getEstablecimiento().getNombre() : "Por confirmar";
+    }
+
+    private static String biografia(Medico m) {
+        return m.getBiografia() != null && !m.getBiografia().isBlank()
+                ? m.getBiografia()
+                : "Este especialista aún no ha agregado su biografía.";
+    }
+
+    private static String rating(Medico m) {
+        return m.getTotalValoraciones() == 0 ? "Nuevo" : String.format(Locale.US, "%.1f", m.getRatingPromedio());
+    }
+
+    /** costoConsulta = presencial/base; si no hay, el de teleconsulta. */
+    private String precioPrincipal(Medico m) {
+        BigDecimal pPresencial = m.getCostoConsulta();
+        return precio(pPresencial != null ? pPresencial : m.precioPara(Modalidad.TELECONSULTA));
+    }
+
     private Long fotoPerfilId(Long medicoId) {
         return fotoRepository.findFirstByMedicoIdAndTipoOrderByCreadoEnDesc(medicoId, TipoFoto.PERFIL)
                 .map(FotoMedico::getId).orElse(null);
@@ -215,8 +238,86 @@ public class DoctorProfileService {
         return generarTurnos(horarios, medicoId, fecha, modalidad);
     }
 
+    // ------------------------------------------------------------------
+    // TARJETAS (buscador del inicio y página de especialidad)
+    // ------------------------------------------------------------------
+    /**
+     * Tarjetas de varios médicos con un número fijo de consultas, sin importar cuántos sean: horarios, fotos de
+     * perfil y citas del día se traen de todos a la vez, y usuario, especialidad y sede llegan por lotes
+     * (ConsultasConfig). Armar el perfil completo de cada uno (getProfile) costaba ~11 consultas por médico y,
+     * con la base en otro servidor, el buscador con 241 médicos tardaba minutos.
+     * <p>
+     * Los textos salen de los mismos métodos que usa getProfile, así que la tarjeta muestra lo mismo que el perfil.
+     *
+     * @param ids   médicos en el orden en que deben mostrarse; se omiten los que no estén activos
+     * @param fecha si no es null, cada tarjeta trae los turnos de ese día (igual que getSlots sin modalidad)
+     */
+    @Transactional(readOnly = true)
+    public List<TarjetaMedicoView> tarjetas(List<Long> ids, LocalDate fecha) {
+        if (ids.isEmpty()) return List.of();
+        Map<Long, Medico> medicos = medicoRepository.findAllById(ids).stream()
+                .filter(m -> m.getUsuario().getEstado() == EstadoUsuario.ACTIVO)
+                .collect(Collectors.toMap(Medico::getId, Function.identity()));
+        Map<Long, List<HorarioAtencion>> horarios = horarioRepository.findByMedicoIdInAndActivoTrue(ids).stream()
+                .collect(Collectors.groupingBy(h -> h.getMedico().getId()));
+        // La foto de perfil más reciente de cada uno (igual que fotoPerfilId).
+        Map<Long, Long> fotos = fotoRepository.findByMedicoIdInAndTipo(ids, TipoFoto.PERFIL).stream()
+                .collect(Collectors.toMap(f -> f.getMedico().getId(), Function.identity(),
+                        (a, b) -> a.getCreadoEn().isAfter(b.getCreadoEn()) ? a : b))
+                .entrySet().stream()
+                .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().getId()));
+        boolean conTurnos = fecha != null && !fecha.isBefore(LocalDate.now(LIMA));
+        Map<Long, List<Cita>> citasDelDia = !conTurnos ? Map.of()
+                : citaRepository.findByMedicoIdInAndFechaHoraInicioBetween(ids, fecha.atStartOfDay(),
+                                fecha.atTime(LocalTime.MAX)).stream()
+                        .collect(Collectors.groupingBy(c -> c.getMedico().getId()));
+
+        List<TarjetaMedicoView> tarjetas = new ArrayList<>();
+        for (Long id : ids) {
+            Medico m = medicos.get(id);
+            if (m == null) continue;
+            List<HorarioAtencion> suyos = horarios.getOrDefault(id, List.of());
+            boolean presencial = atiende(suyos, ModalidadAtencion.PRESENCIAL);
+            List<SlotView> turnos = !conTurnos ? List.of()
+                    : generarTurnos(suyos, ocupados(citasDelDia.getOrDefault(id, List.of())), fecha, null);
+            tarjetas.add(new TarjetaMedicoView(
+                    m.getId(),
+                    nombrePublico(m.getUsuario()),
+                    iniciales(m.getUsuario()),
+                    m.getEspecialidad().getNombre(),
+                    sede(m),
+                    consultorio(m.getEstablecimiento()),
+                    precioPrincipal(m),
+                    rating(m),
+                    m.getTotalValoraciones(),
+                    biografia(m),
+                    resumenHorarios(suyos),
+                    presencial,
+                    atiende(suyos, ModalidadAtencion.TELECONSULTA),
+                    presencial ? "PRESENCIAL" : "TELECONSULTA",
+                    fotos.get(id),
+                    turnos));
+        }
+        return tarjetas;
+    }
+
     /** modalidad = null → acepta cualquiera. */
     private List<SlotView> generarTurnos(List<HorarioAtencion> horarios, Long medicoId,
+                                         LocalDate fecha, Modalidad modalidad) {
+        return generarTurnos(horarios, ocupados(citaRepository.findByMedicoIdAndFechaHoraInicioBetween(
+                medicoId, fecha.atStartOfDay(), fecha.atTime(LocalTime.MAX))), fecha, modalidad);
+    }
+
+    /** Horas ya reservadas (las citas canceladas liberan su turno). */
+    private static Set<LocalTime> ocupados(List<Cita> citas) {
+        return citas.stream()
+                .filter(c -> c.getEstado() != EstadoCita.CANCELADA)
+                .map(c -> c.getFechaHoraInicio().toLocalTime())
+                .collect(Collectors.toSet());
+    }
+
+    /** Turnos del día con las horas ocupadas ya conocidas. modalidad = null → acepta cualquiera. */
+    private List<SlotView> generarTurnos(List<HorarioAtencion> horarios, Set<LocalTime> ocupados,
                                          LocalDate fecha, Modalidad modalidad) {
         int dia = fecha.getDayOfWeek().getValue();
 
@@ -227,13 +328,6 @@ public class DoctorProfileService {
                         || h.getModalidad().name().equals(modalidad.name()))
                 .sorted(Comparator.comparing(HorarioAtencion::getHoraInicio))
                 .toList();
-
-        Set<LocalTime> ocupados = citaRepository
-                .findByMedicoIdAndFechaHoraInicioBetween(medicoId, fecha.atStartOfDay(), fecha.atTime(LocalTime.MAX))
-                .stream()
-                .filter(c -> c.getEstado() != EstadoCita.CANCELADA)
-                .map(c -> c.getFechaHoraInicio().toLocalTime())
-                .collect(Collectors.toSet());
 
         LocalDateTime ahora = LocalDateTime.now(LIMA);
         List<SlotView> turnos = new ArrayList<>();
