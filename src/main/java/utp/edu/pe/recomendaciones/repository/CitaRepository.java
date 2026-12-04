@@ -2,6 +2,7 @@ package utp.edu.pe.recomendaciones.repository;
 
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -25,6 +26,10 @@ public interface CitaRepository extends JpaRepository<Cita, Long> {
                                                                              EstadoCita estado);
 
     List<Cita> findByMedicoIdAndFechaHoraInicioBetween(Long medicoId, LocalDateTime desde, LocalDateTime hasta);
+
+    /** Citas de varios médicos en un rango, en una sola consulta (turnos libres en el buscador). */
+    List<Cita> findByMedicoIdInAndFechaHoraInicioBetween(Collection<Long> medicoIds, LocalDateTime desde,
+                                                         LocalDateTime hasta);
 
     boolean existsByMedicoIdAndFechaHoraInicio(Long medicoId, LocalDateTime fechaHoraInicio);
 

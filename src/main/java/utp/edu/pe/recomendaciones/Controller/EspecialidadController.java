@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.server.ResponseStatusException;
 
-import utp.edu.pe.recomendaciones.dto.DoctorProfileView;
+import utp.edu.pe.recomendaciones.dto.TarjetaMedicoView;
 import utp.edu.pe.recomendaciones.model.Especialidad;
 import utp.edu.pe.recomendaciones.model.Medico;
 import utp.edu.pe.recomendaciones.model.enums.EstadoUsuario;
@@ -56,9 +56,9 @@ public class EspecialidadController {
                     PageRequest.of(pageIndex, PAGE_SIZE, Sort.by(Sort.Direction.DESC, "ratingPromedio")));
         }
 
-        List<DoctorProfileView> doctors = resultado.getContent().stream()
-                .map(medico -> profiles.getProfile(medico.getId()))
-                .toList();
+        // Todas las tarjetas de la página de una vez (antes, el perfil completo de cada médico por separado).
+        List<TarjetaMedicoView> doctors = profiles.tarjetas(
+                resultado.getContent().stream().map(Medico::getId).toList(), null);
         model.addAttribute("specialty", especialidad);
         model.addAttribute("doctors", doctors);
         model.addAttribute("doctorPage", resultado);
